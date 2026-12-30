@@ -402,7 +402,7 @@ const I18N = {
     wake_priest: "Priest, wake up. Choose one person to be immune to night attacks for the rest of the game.",
     wake_chupacabra: "Chupacabra, wake up. Choose one person. If they are a wolf, they die. If all wolves are dead, you may kill anyone.",
     wake_vampire: "Vampire, wake up. Choose one person to die after tomorrow's lynch vote.",
-    vampire_announcement: "As the sun begins to set, {name} suddenly collapses — the Vampire has claimed their victim!",
+    vampire_announcement: "Vampire killed {name}",
     log_lynch: "{name} was lynched.", log_kill: "{name} killed by {source}.",
     revealer_fail: "revealer failure",
     hist_game_started: "Game Started.",
@@ -469,7 +469,7 @@ const I18N = {
     wake_priest: "Mục sư, thức dậy. Chọn một người để bảo vệ khỏi các cuộc tấn công ban đêm vĩnh viễn.",
     wake_chupacabra: "Quỷ hút máu, thức dậy. Chọn một người. Nếu là sói, họ sẽ chết. Nếu sói đã hết, bạn có thể giết bất kỳ ai.",
     wake_vampire: "Ma cà rồng, thức dậy. Chọn một người sẽ chết sau khi bỏ phiếu treo cổ ngày mai.",
-    vampire_announcement: "Khi mặt trời lặn, {name} bỗng nhiên gục xuống — Ma cà rồng đã lấy mạng nạn nhân!",
+    vampire_announcement: "Ma cà rồng đã giết {name}",
     log_lynch: "{name} đã bị treo cổ.", log_kill: "{name} bị giết bởi {source}.",
     revealer_fail: "người khám phá thất bại",
     hist_game_started: "Trò chơi bắt đầu.",
@@ -732,13 +732,29 @@ function showConfirm(title, msg, onConfirm) {
                     <button onclick="executeConfirm()">Confirm</button>`;
   m.style.display = 'flex';
 }
-function showAlert(title, msg) {
+let alertQueue = [];
+function renderNextAlert() {
+  if (alertQueue.length === 0) {
+    document.getElementById('custom-modal').style.display = 'none';
+    return;
+  }
+  const { title, msg } = alertQueue[0];
   const m = document.getElementById('custom-modal');
   document.getElementById('modal-title').innerText = title;
   document.getElementById('modal-message').innerText = msg;
   const btns = document.getElementById('modal-buttons');
-  btns.innerHTML = `<button onclick="document.getElementById('custom-modal').style.display='none'">OK</button>`;
+  btns.innerHTML = `<button onclick="dismissAlert()">OK</button>`;
   m.style.display = 'flex';
+}
+function dismissAlert() {
+  alertQueue.shift();
+  renderNextAlert();
+}
+function showAlert(title, msg) {
+  alertQueue.push({ title, msg });
+  if (alertQueue.length === 1) {
+    renderNextAlert();
+  }
 }
 function showToast(msg) {
   let c = document.getElementById('toast-container');
@@ -869,7 +885,7 @@ function startGame() {
     id: 'p'+i, name, role: null, originalRole: null, isDead: false, silenced: false,
     protected: false, lovers: [], tannerLover: false, cursedBitten: false, toughGuyBitten: 0,
     alphaWolfConverted: false, direWolfTarget: null,
-    princeRevealed: false, priestProtected: false, witchHealed: false, hunterDeathContext: 'night'
+    princeRevealed: false, priestProtected: false, witchHealed: false, hunterDeathContext: 'night', wolfCubDeathContext: 'night'
   }));
   STATE.nightDeaths = [];
   STATE.hunterPendingShot = [];
@@ -1110,13 +1126,13 @@ function getCurrentPhaseData() {
 
 
 
-function killPlayer(id, reason) {
+function killPlayer(id, reason, parentContext = null) {
   let p = STATE.players.find(x => x.id === id);
   if (!p || p.isDead) return;
   
-  // Tough Guy delay logic (immune to all night/delayed attacks, including night hunter shots, wolf bites, witch poison)
-  // except for being lynched, morning hunter shot, or resolving delayed wounds
-  if (p.role === 'tough_guy' && reason !== 'lynch' && reason !== 'hunter revenge morning' && reason !== 'delayed wounds') {
+  // Tough Guy delay logic (immune to all night/delayed attacks, including night hunter/wolf cub shots, wolf bites, witch poison)
+  // except for being lynched, morning hunter/wolf cub shot, or resolving delayed wounds
+  if (p.role === 'tough_guy' && reason !== 'lynch' && reason !== 'hunter revenge morning' && reason !== 'wolf cub revenge morning' && reason !== 'delayed wounds') {
     if (!p.toughGuyBitten) {
       let offset = (STATE.day % 1 === 0) ? 1 : 2;
       p.toughGuyBitten = Math.floor(STATE.day) + offset;
@@ -1125,20 +1141,38 @@ function killPlayer(id, reason) {
     }
   }
 
+  const isMorningDeath = (
+    reason === 'lynch' ||
+    reason === 'vampire' ||
+    reason === 'hunter revenge morning' ||
+    reason === 'wolf cub revenge morning' ||
+    (parentContext === 'morning' && (reason === t('death_heartbreak') || reason === t('death_dw_anchor')))
+  );
+  const currentContext = isMorningDeath ? 'morning' : 'night';
+
   p.isDead = true;
   if (!STATE.deathsThisNight.includes(p.name)) STATE.deathsThisNight.push(p.name);
   const isImportant = true;
   addHistory("death", t('log_kill', {name: p.name, source: t(reason) || reason}), isImportant);
+
   if (p.role === 'hunter') {
-    let heartbreakReason = t('death_heartbreak');
-    let isMorning = (reason === 'lynch' || reason === 'vampire' || (reason === heartbreakReason && STATE.day % 1 === 0));
-    p.hunterDeathContext = isMorning ? 'morning' : 'night';
+    p.hunterDeathContext = currentContext;
     STATE.hunterPendingShot.push(p.id);
+    showAlert(
+      STATE.lang === 'vi' ? 'Thợ săn trả thù' : 'Hunter Revenge',
+      STATE.lang === 'vi' ? `${p.name} sẽ kéo theo một người` : `${p.name} will take someone with them`
+    );
   }
-  if (p.role === 'wolf_cub') STATE.wolfCubPendingShot.push(p.id);
+  if (p.role === 'wolf_cub') {
+    p.wolfCubDeathContext = currentContext;
+    STATE.wolfCubPendingShot.push(p.id);
+    showAlert(
+      STATE.lang === 'vi' ? 'Sói con trả thù' : 'Wolf Cub Revenge',
+      STATE.lang === 'vi' ? `${p.name} sẽ kéo theo một người` : `${p.name} will take someone with them`
+    );
+  }
 
   if (p.role === 'bloody_mary') {
-    const isMorningDeath = ['lynch', 'wolf cub revenge', 'vampire', 'hunter revenge morning'].includes(reason);
     STATE.bloodyMaryRevenge = { mustTargetTeam: isMorningDeath ? 'non_wolf' : 'wolf', mustTargetSource: isMorningDeath ? 'morning' : 'night' };
     const ruleStr = STATE.bloodyMaryRevenge.mustTargetTeam === 'wolf'
       ? (STATE.lang === 'vi' ? 'phải giết SÓI' : 'must kill a WOLF')
@@ -1147,20 +1181,28 @@ function killPlayer(id, reason) {
   }
   
   const alphaAlive = STATE.players.some(x => x.role === 'alpha_wolf' && !x.isDead);
-  const isMorningDeath = ['lynch', 'wolf cub revenge', 'vampire', 'hunter revenge morning'].includes(reason);
   if (alphaAlive && isMorningDeath && p.role && ROLES[p.role]?.team === 'wolf' && !STATE.alphaWolfUsed) {
     STATE.alphaWolfTriggered = true;
   }
   
-  p.lovers.forEach(lid => killPlayer(lid, t('death_heartbreak')));
+  p.lovers.forEach(lid => {
+    let lp = STATE.players.find(x => x.id === lid);
+    if (lp && !lp.isDead) {
+      showAlert(
+        STATE.lang === 'vi' ? 'Cặp đôi' : 'Couple Death',
+        STATE.lang === 'vi' ? `${lp.name} chết theo ${p.name} (Cặp đôi)` : `${lp.name} died with ${p.name} (Couple)`
+      );
+      killPlayer(lid, t('death_heartbreak'), currentContext);
+    }
+  });
   let dw = STATE.players.find(x => x.role === 'dire_wolf' && x.direWolfTarget === id && !x.isDead);
   if (dw) {
-    const isMorningDeath = ['lynch', 'wolf cub revenge', 'vampire', 'hunter revenge morning'].includes(reason);
-    if (isMorningDeath) {
-      addHistoryT("system", "hist_dw_dies_too", { name: dw.name });
-      showToast(`${dw.name} (Dire Wolf) also dies!`);
-    }
-    killPlayer(dw.id, t('death_dw_anchor'));
+    addHistoryT("system", "hist_dw_dies_too", { name: dw.name });
+    showAlert(
+      STATE.lang === 'vi' ? 'Sói đau khổ' : 'Dire Wolf Death',
+      STATE.lang === 'vi' ? `${dw.name} chết theo ${p.name} (Sói đau khổ)` : `${dw.name} died with ${p.name} (Dire Wolf)`
+    );
+    killPlayer(dw.id, t('death_dw_anchor'), currentContext);
   }
 }
 
@@ -1398,7 +1440,21 @@ function confirmAction() {
       showIllegalAction(STATE.lang === 'vi' ? 'Sói con phải chọn đúng 1 người chơi để trả thù!' : 'Wolf Cub must select exactly 1 player to kill.');
       return;
     }
-    killPlayer(STATE.selectedTargets[0], 'wolf cub revenge');
+    let wcId = STATE.wolfCubPendingShot[0];
+    let wcActor = STATE.players.find(x => x.id === wcId);
+    let targetId = STATE.selectedTargets[0];
+    let targetPlayer = STATE.players.find(x => x.id === targetId);
+    let isNight = wcActor && wcActor.wolfCubDeathContext === 'night';
+
+    if (isNight && targetPlayer) {
+      if (targetPlayer.protected || targetPlayer.priestProtected || targetPlayer.witchHealed) {
+        addHistory("protect", `${targetPlayer.name} was protected from Wolf Cub's revenge shot.`);
+      } else {
+        killPlayer(targetId, 'wolf cub revenge night');
+      }
+    } else {
+      killPlayer(targetId, 'wolf cub revenge morning');
+    }
     STATE.wolfCubPendingShot.shift();
     STATE.selectedTargets = [];
     checkGameOver();
